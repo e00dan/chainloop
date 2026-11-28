@@ -87,6 +87,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Drop the repo trace config   # TEST ONLY: its org (chainloop) differs from the test token's
+        run: rm -f .chainloop.yml
+
       - name: Read kit version
         id: kit_version
         run: |
