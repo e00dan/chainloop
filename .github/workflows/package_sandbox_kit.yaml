@@ -3,11 +3,10 @@ name: Package Sandbox Kit
 on:
   # Only the specs, not the README beside them: the release bump PR rewrites each
   # spec.yaml `version:`, and that is what should trigger a publish.
+  # TEST ONLY (fork): run on pushes to this branch.
   push:
     branches:
-      - main
-    paths:
-      - devel/sandbox-kit/*/spec.yaml
+      - test/sandbox-kit-publish
 
 permissions: read-all
 
@@ -79,9 +78,10 @@ jobs:
       CHAINLOOP_PROJECT: "chainloop"
       # Docker Sandboxes ships Linux packages only on tagged releases, not on
       # nightly, so this is pinned to a stable tag and bumped by hand.
-      SBX_VERSION: "v0.55.0"
+      SBX_VERSION: "v0.55.0-rc5"   # TEST ONLY: v0.55.0 is not released yet
+      CHAINLOOP_TOKEN: ${{ secrets.CHAINLOOP_TOKEN }}   # TEST ONLY
       KIT_DIR: "devel/sandbox-kit/${{ matrix.kit }}"
-      KIT_REPO: "docker.io/chainloop/${{ matrix.kit }}"
+      KIT_REPO: "docker.io/kuzirashi/${{ matrix.kit }}"   # TEST ONLY
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
@@ -140,12 +140,11 @@ jobs:
       # Docker Hub OIDC landed in login-action v4.5.0; anything older ignores
       # DOCKERHUB_OIDC_CONNECTIONID and fails with "Password required", so this
       # pin must not be moved backwards.
-      - name: Docker login to Docker Hub
+      - name: Docker login to Docker Hub   # TEST ONLY: token instead of OIDC
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        env:
-          DOCKERHUB_OIDC_CONNECTIONID: 361a9222-f648-4f62-baf4-5f500f7fbf54
         with:
-          username: chainloop
+          username: kuzirashi
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Validate kit
         # Fails loudly here rather than halfway through a push if the pinned sbx
@@ -163,7 +162,7 @@ jobs:
           # Force the version declared in the kit spec and make sure it exists in
           # the project by passing --existing-version; if it does not exist the
           # attestation fails, and the version needs creating before a re-run.
-          chainloop attestation init --org chainloop --workflow ${CHAINLOOP_WORKFLOW_NAME} --project ${CHAINLOOP_PROJECT} --version ${KIT_VERSION} --existing-version
+          chainloop attestation init --org contributor-org --workflow ${CHAINLOOP_WORKFLOW_NAME} --project ${CHAINLOOP_PROJECT} --version ${KIT_VERSION}   # TEST ONLY
 
           # Push the kit with SLSA provenance and sign its digest keylessly
           # (Fulcio + Rekor) off the ambient GitHub OIDC token. :latest moves to
