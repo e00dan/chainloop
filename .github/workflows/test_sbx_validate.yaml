@@ -1,5 +1,5 @@
-# TEST ONLY (fork): can `sbx kit validate` run on a GitHub runner?
-name: Test sbx kit validate
+# TEST ONLY (fork): does the publish workflow's buildx step work with a Docker Hub OIDC login?
+name: Test buildx with Docker OIDC
 on:
   push:
     branches: [test/sbx-validate-probe]
@@ -7,77 +7,37 @@ permissions:
   contents: read
   id-token: write
 jobs:
-  probe:
+  # Same steps and pins as package_sandbox_kit.yaml; only the connection differs.
+  oidc:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     env:
-      KIT: devel/sandbox-kit/sbx-kit-claude
-      SBX_SHA256: d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8
+      KIT_DIR: devel/sandbox-kit/sbx-kit-claude
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
         with:
           persist-credentials: false
-      - name: Install sbx v0.55.0
-        run: |
-          curl -sfL -o /tmp/sbx.deb https://github.com/docker/sbx-releases/releases/download/v0.55.0/DockerSandboxes-linux-amd64-ubuntu2404.deb
-          echo "${SBX_SHA256}  /tmp/sbx.deb" | sha256sum -c
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq /tmp/sbx.deb >/dev/null
-          sbx version
-          id; ls -l /dev/kvm || true
-          cat > /tmp/redact.sh <<'SH'
-          sed -E -e 's/eyJ[A-Za-z0-9._-]+/<redacted-jwt>/g' -e 's/dckr_[a-z]+_[A-Za-z0-9_-]+/<redacted-dckr>/g' -e 's/([Tt]oken|[Pp]assword|[Ss]ecret)("?[=:] ?"?)[^", ]+/\1\2<redacted>/g'
-          SH
-          # A spec buildx accepts and sbx must refuse.
-          mkdir -p /tmp/bad/sbx-kit-claude
-          sed 's/{domain: cp.chainloop.dev,/{domain: notallowed.example.com,/' "$KIT/spec.yaml" > /tmp/bad/sbx-kit-claude/spec.yaml
-          ! cmp -s "$KIT/spec.yaml" /tmp/bad/sbx-kit-claude/spec.yaml
-      - name: docker login (OIDC)
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Docker login to Docker Hub
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         env:
           DOCKERHUB_OIDC_CONNECTIONID: 86fca8c8-2bbc-49cc-b4c3-1c2099e12996
         with:
           username: dankiz
-      - name: "1. validate with only docker login"
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          set +e -o pipefail
-          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT1 rc=${PIPESTATUS[0]}"
-      - name: "2. sbx login with the OIDC token"
-        timeout-minutes: 3
-        run: |
-          set +e -o pipefail
-          token=$(jq -er '.auths["https://index.docker.io/v1/"].auth' ~/.docker/config.json | base64 -d | cut -d: -f2-)
-          [ -n "$token" ] || { echo "no token in the docker config"; exit 1; }
-          echo "::add-mask::$token"
-          echo "token length ${#token}"
-          printf '%s' "$token" | docker --config /tmp/dc login --username dankiz --password-stdin 2>&1 | grep -v -i warning | bash /tmp/redact.sh; echo "CONTROL docker login rc=${PIPESTATUS[1]}"
-          rm -rf /tmp/dc
-          printf '%s' "$token" | timeout 120 sbx login --username dankiz --password-stdin 2>&1 | bash /tmp/redact.sh; echo "RESULT2 rc=${PIPESTATUS[1]}"
-      - name: "3. validate, runner as is"
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          set +e -o pipefail
-          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT3 rc=${PIPESTATUS[0]}"
-      - name: "4. validate after opening /dev/kvm"
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          set +e -o pipefail
-          sudo chmod 666 /dev/kvm; ls -l /dev/kvm
-          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT4 rc=${PIPESTATUS[0]}"
-      - name: "5. bad inject domain must be refused"
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          set +e -o pipefail
-          timeout 240 sbx kit validate /tmp/bad/sbx-kit-claude 2>&1 | bash /tmp/redact.sh; echo "RESULT5 rc=${PIPESTATUS[0]}"
-      - name: Daemon warnings and errors, then logout
-        if: always()
-        run: |
-          set +e
-          f=$(find ~/.local/state -name daemon.log 2>/dev/null | head -1)
-          [ -n "$f" ] && grep -a -E '"level":"(WARN|ERROR)"' "$f" | tail -20 | cut -c1-400 | bash /tmp/redact.sh
-          sbx logout --yes 2>&1 | tail -1
+      - name: Validate kit
+        run: docker buildx build -f "${KIT_DIR}/spec.yaml" "${KIT_DIR}" --platform linux/amd64,linux/arm64 --output type=cacheonly
+  # Control: no login at all, on a fresh builder.
+  anonymous:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KIT_DIR: devel/sandbox-kit/sbx-kit-claude
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Validate kit
+        run: docker buildx build -f "${KIT_DIR}/spec.yaml" "${KIT_DIR}" --platform linux/amd64,linux/arm64 --output type=cacheonly
