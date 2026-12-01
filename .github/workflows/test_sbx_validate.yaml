@@ -1,0 +1,77 @@
+# TEST ONLY (fork): can `sbx kit validate` run on a GitHub runner?
+name: Test sbx kit validate
+on:
+  push:
+    branches: [test/sbx-validate-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      KIT: devel/sandbox-kit/sbx-kit-claude
+      SBX_SHA256: d732a888d4e5b2c9480fd2706960f3c7ee65d754da9c16232177d07aa1a4dde8
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
+      - name: Install sbx v0.55.0
+        run: |
+          curl -sfL -o /tmp/sbx.deb https://github.com/docker/sbx-releases/releases/download/v0.55.0/DockerSandboxes-linux-amd64-ubuntu2404.deb
+          echo "${SBX_SHA256}  /tmp/sbx.deb" | sha256sum -c
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq /tmp/sbx.deb >/dev/null
+          sbx version
+          id; ls -l /dev/kvm || true
+          cat > /tmp/redact.sh <<'SH'
+          sed -E -e 's/eyJ[A-Za-z0-9._-]+/<redacted-jwt>/g' -e 's/dckr_[a-z]+_[A-Za-z0-9_-]+/<redacted-dckr>/g' -e 's/([Tt]oken|[Pp]assword|[Ss]ecret)("?[=:] ?"?)[^", ]+/\1\2<redacted>/g'
+          SH
+          # A spec buildx accepts and sbx must refuse.
+          mkdir -p /tmp/bad/sbx-kit-claude
+          sed 's/{domain: cp.chainloop.dev,/{domain: notallowed.example.com,/' "$KIT/spec.yaml" > /tmp/bad/sbx-kit-claude/spec.yaml
+          ! cmp -s "$KIT/spec.yaml" /tmp/bad/sbx-kit-claude/spec.yaml
+      - name: docker login (token)
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          username: kuzirashi
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: "1. validate with only docker login"
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set +e -o pipefail
+          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT1 rc=${PIPESTATUS[0]}"
+      - name: "2. sbx login"
+        timeout-minutes: 3
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set +e -o pipefail
+          printf '%s' "$DOCKERHUB_TOKEN" | timeout 120 sbx login --username kuzirashi --password-stdin 2>&1 | bash /tmp/redact.sh; echo "RESULT2 rc=${PIPESTATUS[1]}"
+      - name: "3. validate, runner as is"
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set +e -o pipefail
+          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT3 rc=${PIPESTATUS[0]}"
+      - name: "4. validate after opening /dev/kvm"
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set +e -o pipefail
+          sudo chmod 666 /dev/kvm; ls -l /dev/kvm
+          timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT4 rc=${PIPESTATUS[0]}"
+      - name: "5. bad inject domain must be refused"
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set +e -o pipefail
+          timeout 240 sbx kit validate /tmp/bad/sbx-kit-claude 2>&1 | bash /tmp/redact.sh; echo "RESULT5 rc=${PIPESTATUS[0]}"
+      - name: Daemon warnings and errors, then logout
+        if: always()
+        run: |
+          set +e
+          f=$(find ~/.local/state -name daemon.log 2>/dev/null | head -1)
+          [ -n "$f" ] && grep -a -E '"level":"(WARN|ERROR)"' "$f" | tail -20 | cut -c1-400 | bash /tmp/redact.sh
+          sbx logout 2>&1 | tail -1
