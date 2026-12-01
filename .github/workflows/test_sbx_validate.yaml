@@ -5,6 +5,7 @@ on:
     branches: [test/sbx-validate-probe]
 permissions:
   contents: read
+  id-token: write
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -31,24 +32,27 @@ jobs:
           mkdir -p /tmp/bad/sbx-kit-claude
           sed 's/{domain: cp.chainloop.dev,/{domain: notallowed.example.com,/' "$KIT/spec.yaml" > /tmp/bad/sbx-kit-claude/spec.yaml
           ! cmp -s "$KIT/spec.yaml" /tmp/bad/sbx-kit-claude/spec.yaml
-      - name: docker login (token)
+      - name: docker login (OIDC)
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: 86fca8c8-2bbc-49cc-b4c3-1c2099e12996
         with:
-          username: kuzirashi
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: dankiz
       - name: "1. validate with only docker login"
         continue-on-error: true
         timeout-minutes: 5
         run: |
           set +e -o pipefail
           timeout 240 sbx kit validate "./$KIT" 2>&1 | bash /tmp/redact.sh; echo "RESULT1 rc=${PIPESTATUS[0]}"
-      - name: "2. sbx login"
+      - name: "2. sbx login with the OIDC token"
         timeout-minutes: 3
-        env:
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set +e -o pipefail
-          printf '%s' "$DOCKERHUB_TOKEN" | timeout 120 sbx login --username kuzirashi --password-stdin 2>&1 | bash /tmp/redact.sh; echo "RESULT2 rc=${PIPESTATUS[1]}"
+          token=$(jq -er '.auths["https://index.docker.io/v1/"].auth' ~/.docker/config.json | base64 -d | cut -d: -f2-)
+          [ -n "$token" ] || { echo "no token in the docker config"; exit 1; }
+          echo "::add-mask::$token"
+          echo "token length ${#token}"
+          printf '%s' "$token" | timeout 120 sbx login --username dankiz --password-stdin 2>&1 | bash /tmp/redact.sh; echo "RESULT2 rc=${PIPESTATUS[1]}"
       - name: "3. validate, runner as is"
         continue-on-error: true
         timeout-minutes: 5
@@ -74,4 +78,4 @@ jobs:
           set +e
           f=$(find ~/.local/state -name daemon.log 2>/dev/null | head -1)
           [ -n "$f" ] && grep -a -E '"level":"(WARN|ERROR)"' "$f" | tail -20 | cut -c1-400 | bash /tmp/redact.sh
-          sbx logout 2>&1 | tail -1
+          sbx logout --yes 2>&1 | tail -1
