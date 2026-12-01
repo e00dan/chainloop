@@ -52,6 +52,8 @@ jobs:
           [ -n "$token" ] || { echo "no token in the docker config"; exit 1; }
           echo "::add-mask::$token"
           echo "token length ${#token}"
+          printf '%s' "$token" | docker --config /tmp/dc login --username dankiz --password-stdin 2>&1 | grep -v -i warning | bash /tmp/redact.sh; echo "CONTROL docker login rc=${PIPESTATUS[1]}"
+          rm -rf /tmp/dc
           printf '%s' "$token" | timeout 120 sbx login --username dankiz --password-stdin 2>&1 | bash /tmp/redact.sh; echo "RESULT2 rc=${PIPESTATUS[1]}"
       - name: "3. validate, runner as is"
         continue-on-error: true
