@@ -32,6 +32,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y /tmp/sbx.deb
           sbx version
+      - name: Control, docker login with the same token
+        env:
+          DOCKER_TOKEN: ${{ secrets[matrix.secret] }}
+        run: |
+          echo "length ${#DOCKER_TOKEN}, whitespace: $(printf "%s" "$DOCKER_TOKEN" | tr -cd "[:space:]" | wc -c)"
+          printf "%s" "$DOCKER_TOKEN" | docker --config /tmp/dc login --username "${{ matrix.user }}" --password-stdin
+          docker --config /tmp/dc pull -q docker/sandbox-kit:3
+          docker --config /tmp/dc logout; rm -rf /tmp/dc
       - name: Validate kit with sbx
         env:
           DOCKER_TOKEN: ${{ secrets[matrix.secret] }}
